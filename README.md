@@ -114,4 +114,4 @@ The design lives on the issue tracker as a [wayfinder map][map]. Key decisions:
 
 ## License
 
-TBD.
+[MIT](./LICENSE).

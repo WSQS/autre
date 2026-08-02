@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/WSQS/autre/internal/config"
@@ -32,8 +33,6 @@ func run(args []string) error {
 		return fmt.Errorf("no command given")
 	}
 
-	// flag.CommandLine is a FlagSet tied to os.Args; we want our own so we
-	// can parse a subcommand (today) and its flags cleanly.
 	switch args[0] {
 	case "today":
 		return runToday(args[1:])
@@ -41,7 +40,7 @@ func run(args []string) error {
 		usage(os.Stdout)
 		return nil
 	case "version":
-		fmt.Println(version)
+		fmt.Println(versionString())
 		return nil
 	default:
 		usage(os.Stderr)
@@ -49,7 +48,33 @@ func run(args []string) error {
 	}
 }
 
-const version = "0.1.0-dev"
+// versionOverride is set at build time via -ldflags on release builds, e.g.
+//
+//	go build -ldflags "-X main.versionOverride=v0.1.0" -o autre ./cmd/autre
+//
+// When empty (the default for local `go build`), versionString falls back to
+// the module info embedded automatically by the Go toolchain.
+var versionOverride string
+
+// versionString reports the current autre version.
+//
+// Release builds inject a semver string via -ldflags. For local development
+// builds, the Go toolchain embeds module/vcs info that runtime/debug can read
+// at runtime — this lets `autre version` say something useful (including the
+// VCS revision) even with no -ldflags.
+func versionString() string {
+	if versionOverride != "" {
+		return versionOverride
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		// info.Main.Version is "(devel)" for local builds, a tagged version
+		// for `go install`-built binaries.
+		if v := info.Main.Version; v != "" {
+			return v
+		}
+	}
+	return "(unknown)"
+}
 
 // runToday implements `autre today`: the digest of the user's git activity
 // for the current local day (00:00 → now, with `is_complete=false` until
@@ -69,7 +94,8 @@ func runToday(args []string) error {
 		return err
 	}
 
-	since, until, err := resolveWindow(*sinceFlag, *untilFlag, time.Now())
+	now := time.Now()
+	since, until, err := resolveWindow(*sinceFlag, *untilFlag, now)
 	if err != nil {
 		return err
 	}
@@ -85,10 +111,7 @@ func runToday(args []string) error {
 		fmt.Fprintln(os.Stderr, "autre: warning: skipping repo:", repo, ":", e)
 	}
 
-	report, err := digest.Build(ctx, commits, since, until, perRepoErrs)
-	if err != nil {
-		return err
-	}
+	report := digest.Build(commits, since, until, now)
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

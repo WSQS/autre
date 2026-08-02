@@ -11,9 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/WSQS/autre/internal/config"
 )
 
 // Commit is a single git commit seen as an activity event.
@@ -25,6 +26,9 @@ import (
 // does not expose it.
 type Commit struct {
 	// Repo is the absolute path of the repository the commit belongs to.
+	// Config paths are used as-is (no normalization); users are expected to
+	// provide absolute paths — relative paths would resolve against autre's
+	// cwd, which is unstable.
 	Repo string `json:"repo"`
 	// RemoteURL is the primary fetch URL of the repo, or empty for purely
 	// local repos. Denormalized here so the digest layer is a pure aggregate
@@ -42,34 +46,10 @@ type Commit struct {
 	Subject string `json:"subject"`
 }
 
-// GitSource reads commits from a fixed list of local repositories, keeping
-// only commits whose author email is in the allow-list.
-type GitSource struct {
-	// Repos is the absolute path of each repo to scan.
-	Repos []string
-	// AuthorEmails is the allow-list; a commit is kept iff its author email
-	// matches one entry here.
-	AuthorEmails []string
-}
-
-// NewGitSource constructs a GitSource from raw config values. Paths are made
-// absolute so downstream output is stable regardless of autre's cwd.
-func NewGitSource(repos, authorEmails []string) *GitSource {
-	abs := make([]string, 0, len(repos))
-	for _, r := range repos {
-		if a, err := filepath.Abs(r); err == nil {
-			abs = append(abs, a)
-		} else {
-			abs = append(abs, r) // fall back to the raw path; the scan will fail loudly
-		}
-	}
-	return &GitSource{Repos: abs, AuthorEmails: authorEmails}
-}
-
-// FetchCommits returns commits authored by the configured user across all
-// repos, with author time in [since, until). A commit is included iff:
+// FetchGitCommits returns commits authored by the configured user across all
+// repos in cfg, with author time in [since, until). A commit is included iff:
 //   - its repo is a valid git repository,
-//   - its author email is in AuthorEmails, and
+//   - its author email is in cfg.AuthorEmails, and
 //   - its author time is in [since, until).
 //
 // since is inclusive, until is exclusive — so "today" = [00:00 today,
@@ -79,17 +59,17 @@ func NewGitSource(repos, authorEmails []string) *GitSource {
 // aborting the whole fetch: one missing repo should not hide the rest.
 // Commits from other authors are dropped silently — they are cloned
 // third-party work, not the user's activity.
-func (s *GitSource) FetchCommits(ctx context.Context, since, until time.Time) ([]Commit, map[string]error, error) {
-	allow := make(map[string]struct{}, len(s.AuthorEmails))
-	for _, e := range s.AuthorEmails {
+func FetchGitCommits(ctx context.Context, cfg config.GitConfig, since, until time.Time) ([]Commit, map[string]error, error) {
+	allow := make(map[string]struct{}, len(cfg.AuthorEmails))
+	for _, e := range cfg.AuthorEmails {
 		allow[e] = struct{}{}
 	}
 
 	var all []Commit
 	perRepoErrs := make(map[string]error)
 
-	for _, repo := range s.Repos {
-		commits, err := s.fetchRepo(ctx, repo, since, until)
+	for _, repo := range cfg.Repos {
+		commits, err := fetchRepo(ctx, repo, since, until)
 		if err != nil {
 			perRepoErrs[repo] = err
 			continue
@@ -110,7 +90,7 @@ func (s *GitSource) FetchCommits(ctx context.Context, since, until time.Time) ([
 // with NUL. We pass -z rather than embedding %x00 in the format because a
 // literal NUL cannot travel through Windows CreateProcess argv; -z makes git
 // itself write the NUL into stdout, which is safe on every platform.
-func (s *GitSource) fetchRepo(ctx context.Context, repo string, since, until time.Time) ([]Commit, error) {
+func fetchRepo(ctx context.Context, repo string, since, until time.Time) ([]Commit, error) {
 	if err := ensureRepo(repo); err != nil {
 		return nil, err
 	}

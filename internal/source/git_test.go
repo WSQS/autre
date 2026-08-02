@@ -1,9 +1,16 @@
 package source
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/WSQS/autre/internal/config"
 )
 
 // TestParseCommits_basic verifies the happy path: well-formed git log -z output
@@ -87,34 +94,87 @@ func TestParseCommits_badTimestampSkipped(t *testing.T) {
 	}
 }
 
-// TestFetchCommits_authorFilter verifies that commits whose author email is
-// not in the allow-list are dropped. This is the core "don't count cloned
-// third-party repos" guarantee.
-func TestFetchCommits_authorFilter(t *testing.T) {
-	// We test the filter logic directly rather than running git, by invoking
-	// FetchCommits with a fake setup that bypasses the filesystem. Since
-	// fetchRepo needs real git repos, we instead verify the filter at the
-	// commit-slice level using a test helper that mirrors FetchCommits's
-	// inner loop.
-	s := &GitSource{AuthorEmails: []string{"you@example.com"}}
-	allow := make(map[string]struct{})
-	for _, e := range s.AuthorEmails {
-		allow[e] = struct{}{}
-	}
+// TestFetchGitCommits_authorFilter verifies the author-email filter end to end
+// using a real (temporary) git repository. This is the core "don't count
+// cloned third-party repos" guarantee.
+func TestFetchGitCommits_authorFilter(t *testing.T) {
+	repo := setupTempRepo(t)
+	// Two commits in the temp repo: one by "you", one by "someone-else".
+	// Both land in the same day window so both are fetched; only "you" survives
+	// the filter.
+	now := time.Now()
+	writeCommit(t, repo, "you@example.com", "feat: mine")
+	writeCommit(t, repo, "someone-else@example.com", "feat: theirs")
 
-	commits := []Commit{
-		{Hash: "1", AuthorEmail: "you@example.com"},
-		{Hash: "2", AuthorEmail: "someone-else@example.com"}, // must drop
-		{Hash: "3", AuthorEmail: "you@example.com"},
+	cfg := config.GitConfig{
+		Repos:        []string{repo},
+		AuthorEmails: []string{"you@example.com"},
 	}
-	var got []Commit
-	for _, c := range commits {
-		if _, ok := allow[c.AuthorEmail]; ok {
-			got = append(got, c)
-		}
+	since := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	until := since.AddDate(0, 0, 1)
+
+	got, _, err := FetchGitCommits(context.Background(), cfg, since, until)
+	if err != nil {
+		t.Fatalf("FetchGitCommits: %v", err)
 	}
-	if len(got) != 2 {
-		t.Errorf("kept %d commits, want 2 (non-matching author must be dropped)", len(got))
+	if len(got) != 1 {
+		t.Fatalf("got %d commits, want 1 (non-matching author must be dropped)", len(got))
+	}
+	if got[0].AuthorEmail != "you@example.com" {
+		t.Errorf("kept commit by %q, want you@example.com", got[0].AuthorEmail)
+	}
+}
+
+// setupTempRepo creates a fresh git repo in a temp dir and returns its path.
+// It is configured with a benign identity so commits can be authored with
+// arbitrary emails via writeCommit.
+func setupTempRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	mustRun(t, "git", "-C", dir, "init", "-q")
+	mustRun(t, "git", "-C", dir, "config", "user.name", "test")
+	mustRun(t, "git", "-C", dir, "config", "user.email", "test@test.test")
+	mustRun(t, "git", "-C", dir, "config", "commit.gpgsign", "false")
+	// Create a file so the first commit has something to stage.
+	mustWriteFile(t, dir, "README", "initial\n")
+	mustRun(t, "git", "-C", dir, "add", "README")
+	mustRun(t, "git", "-C", dir, "commit", "-q", "-m", "init")
+	return dir
+}
+
+// writeCommit appends a line to repo's only file and commits it as `email`.
+func writeCommit(t *testing.T, repo, email, subject string) {
+	t.Helper()
+	mustRun(t, "git", "-C", repo, "config", "user.email", email)
+	mustAppendFile(t, repo, "README", subject+"\n")
+	mustRun(t, "git", "-C", repo, "add", "README")
+	mustRun(t, "git", "-C", repo, "commit", "-q", "-m", subject)
+}
+
+func mustRun(t *testing.T, name string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+}
+
+func mustWriteFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+func mustAppendFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatalf("append %s: %v", path, err)
 	}
 }
 

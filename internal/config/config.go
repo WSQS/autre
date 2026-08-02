@@ -1,9 +1,13 @@
 // Package config loads autre's configuration from ~/.autre/config.toml.
 //
-// config.toml is the single source of truth for user identity and the repos
+// config.toml is the single source of truth for user identity and the sources
 // autre should look at. There are no defaults and no implicit fallbacks to
 // git config or environment variables: if the file or a required field is
 // missing, Load returns a clear error.
+//
+// The config is grouped by functional domain (today: only [source]). Each
+// source has its own subsection so sources are independent and can be added
+// without touching the others.
 package config
 
 import (
@@ -17,9 +21,26 @@ import (
 
 // Config is the decoded contents of ~/.autre/config.toml.
 type Config struct {
+	// Source groups configuration for all data sources.
+	Source SourceConfig `toml:"source"`
+}
+
+// SourceConfig holds configuration for every data source autre knows about.
+// Each source has its own subsection; sources are independent and can be
+// added without touching the others.
+type SourceConfig struct {
+	// Git configures the local git source.
+	Git GitConfig `toml:"git"`
+	// Gh   GithubConfig `toml:"github"` // future: GitHub Events source
+	// Glab GitlabConfig `toml:"gitlab"` // future: GitLab Events source
+}
+
+// GitConfig is the configuration for the local git source.
+type GitConfig struct {
 	// Repos is the list of absolute paths to git repositories autre should
 	// inspect. Required. No scanning/discovery is performed — the user lists
-	// exactly the repos they want autre to see.
+	// exactly the repos they want autre to see. Relative paths are not
+	// supported; they resolve relative to autre's cwd, which is unstable.
 	Repos []string `toml:"repos"`
 
 	// AuthorEmails is the set of email addresses treated as "the user" when
@@ -31,7 +52,7 @@ type Config struct {
 // Load reads and validates the config file at ~/.autre/config.toml.
 //
 // It ensures the ~/.autre/ directory exists (creating it if missing) before
-// reading. A missing file, a missing required field, or an empty required
+// reading. A missing file, a missing required section, or an empty required
 // field all produce an error that tells the user exactly what to fix.
 func Load() (*Config, error) {
 	dir, err := autreDir()
@@ -67,11 +88,11 @@ func loadFile(path string) (*Config, error) {
 		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
 
-	if len(cfg.Repos) == 0 {
-		return nil, missingFieldError(path, "repos")
+	if len(cfg.Source.Git.Repos) == 0 {
+		return nil, missingFieldError(path, "source.git.repos")
 	}
-	if len(cfg.AuthorEmails) == 0 {
-		return nil, missingFieldError(path, "author_emails")
+	if len(cfg.Source.Git.AuthorEmails) == 0 {
+		return nil, missingFieldError(path, "source.git.author_emails")
 	}
 	return &cfg, nil
 }
@@ -92,6 +113,7 @@ Create it, for example:
 
   mkdir -p ~/.autre
   cat > %s <<'EOF'
+[source.git]
 repos = [
   "/absolute/path/to/repo-1",
   "/absolute/path/to/repo-2",
@@ -99,7 +121,7 @@ repos = [
 author_emails = ["you@example.com"]
 EOF
 
-Both fields are required; autre has no defaults.`, path, path)
+Both [source.git] fields are required; autre has no defaults.`, path, path)
 }
 
 func missingFieldError(path, field string) error {
@@ -107,5 +129,5 @@ func missingFieldError(path, field string) error {
 
 Add it to %s. Example:
 
-  %s = ["..."]`, path, field, path, field)
+  %s = [...]`, path, field, path, field)
 }

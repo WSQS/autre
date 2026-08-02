@@ -101,8 +101,7 @@ func runToday(args []string) error {
 	}
 
 	ctx := context.Background()
-	src := source.NewGitSource(cfg.Repos, cfg.AuthorEmails)
-	commits, perRepoErrs, err := src.FetchCommits(ctx, since, until)
+	commits, perRepoErrs, err := source.FetchGitCommits(ctx, cfg.Source.Git, since, until)
 	if err != nil {
 		return err
 	}
@@ -163,9 +162,10 @@ Commands:
   help      show this help
 
 Config:
-  autre reads ~/.autre/config.toml. Both fields are required; there are no
-  defaults. Example:
+  autre reads ~/.autre/config.toml. Both [source.git] fields are required;
+  there are no defaults. Example:
 
+    [source.git]
     repos          = ["/absolute/path/to/repo-1", "/absolute/path/to/repo-2"]
     author_emails  = ["you@example.com"]
 

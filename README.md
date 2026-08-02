@@ -34,16 +34,19 @@ go build -o autre ./cmd/autre
 defaults and no implicit reads from `git config` or the environment.
 
 ```toml
+[source.git]
 repos = [
   "/absolute/path/to/repo-1",
   "/absolute/path/to/repo-2",
 ]
-
 author_emails = ["you@example.com"]
 ```
 
+- `[source.git]` — the local git source. Other sources (`[source.github]`,
+  `[source.gitlab]`, ...) will be added later.
 - `repos` — the exact repositories `autre` should inspect. No auto-discovery;
-  list what you want it to see.
+  list what you want it to see. Use absolute paths; relative paths resolve
+  against autre's cwd, which is unstable.
 - `author_emails` — emails treated as "you" when filtering commits. A commit
   whose author email matches any entry is counted as your activity.
 

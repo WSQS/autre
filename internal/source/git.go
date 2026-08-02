@@ -1,9 +1,9 @@
 // Package source gathers raw activity events from local sources.
 //
-// This is the git line of autre. The primary object here is the repo: every
-// event is bound to a repository path. Stage 1 only implements local git; gh
-// and glab Events adapters are follow-up work and will live in this package
-// alongside git.go.
+// The primary object on this line is the repository: every event is bound to
+// a repository path. The git source reads commits from a fixed list of local
+// repos and attaches the repo's remote URL so downstream layers can hand it
+// off to an agent without making further git calls.
 package source
 
 import (
@@ -18,11 +18,18 @@ import (
 
 // Commit is a single git commit seen as an activity event.
 //
-// Only the fields needed by the digest layer are surfaced. The adapter pulls
-// more from git log (notably %ae for filtering) but does not expose it.
+// Only the fields needed by the digest layer are surfaced. Repo and RemoteURL
+// are denormalized onto every commit for convenience — every commit from the
+// same repo shares them — so the digest can group by Repo without a second
+// lookup. The adapter pulls more from git log (notably %ae for filtering) but
+// does not expose it.
 type Commit struct {
 	// Repo is the absolute path of the repository the commit belongs to.
 	Repo string `json:"repo"`
+	// RemoteURL is the primary fetch URL of the repo, or empty for purely
+	// local repos. Denormalized here so the digest layer is a pure aggregate
+	// with no IO. An agent uses this as the target for gh/glab drill-down.
+	RemoteURL string `json:"remote_url,omitempty"`
 	// Hash is the full commit hash.
 	Hash string `json:"hash"`
 	// AuthorEmail identifies who wrote the commit; used for filtering.
@@ -65,11 +72,13 @@ func NewGitSource(repos, authorEmails []string) *GitSource {
 //   - its author email is in AuthorEmails, and
 //   - its author time is in [since, until).
 //
-// since is inclusive, until is exclusive — so "today" = [00:00 today, 00:00
-// tomorrow). A zero until means "no upper bound".
+// since is inclusive, until is exclusive — so "today" = [00:00 today,
+// 00:00 tomorrow). A zero until means "no upper bound".
 //
 // Errors from individual repos are returned in the per-repo map rather than
 // aborting the whole fetch: one missing repo should not hide the rest.
+// Commits from other authors are dropped silently — they are cloned
+// third-party work, not the user's activity.
 func (s *GitSource) FetchCommits(ctx context.Context, since, until time.Time) ([]Commit, map[string]error, error) {
 	allow := make(map[string]struct{}, len(s.AuthorEmails))
 	for _, e := range s.AuthorEmails {
@@ -89,8 +98,6 @@ func (s *GitSource) FetchCommits(ctx context.Context, since, until time.Time) ([
 			if _, ok := allow[c.AuthorEmail]; ok {
 				all = append(all, c)
 			}
-			// Commits from other authors are dropped silently — they are
-			// cloned third-party work, not the user's activity.
 		}
 	}
 	return all, perRepoErrs, nil
@@ -108,11 +115,11 @@ func (s *GitSource) fetchRepo(ctx context.Context, repo string, since, until tim
 		return nil, err
 	}
 
-	// Field order matches the parsing loop below.
-	//   %H  full hash
-	//   %ae author email
-	//   %aI author date, strict ISO 8601 (e.g. 2026-08-02T14:33:33+08:00)
-	//   %s  subject (first line of message)
+	// Field order matches the parseCommits indices below:
+	//   %H   full commit hash
+	//   %ae  author email (raw, mailmap disabled)
+	//   %aI  author date, strict ISO 8601 (e.g. 2026-08-02T14:33:33+08:00)
+	//   %s   subject (first line of the commit message)
 	const format = "%H\x1f%ae\x1f%aI\x1f%s"
 
 	args := []string{
@@ -141,12 +148,15 @@ func (s *GitSource) fetchRepo(ctx context.Context, repo string, since, until tim
 		return nil, fmt.Errorf("git log in %s: %w", repo, err)
 	}
 
-	return parseCommits(out, repo), nil
+	// remoteURL is a property of the repo, not of the commit stream — fetch
+	// it once here and denormalize onto every parsed commit.
+	remoteURL := repoRemoteURL(ctx, repo)
+	return parseCommits(out, repo, remoteURL), nil
 }
 
-// ensureRepo verifies that path is a git repository (or inside one).
+// ensureRepo verifies that path is inside a git work tree.
 func ensureRepo(path string) error {
-	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
+	cmd := exec.Command("git", "rev-parse", "--is-inside-work-tree")
 	cmd.Dir = path
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("not a git repository: %s", path)
@@ -154,8 +164,38 @@ func ensureRepo(path string) error {
 	return nil
 }
 
+// repoRemoteURL returns the repo's primary fetch URL, or "" if it has none.
+//
+// "Primary" = the first URL from `git remote -v`, preferring origin if present.
+// For purely local repos the result is empty, which signals to the agent that
+// gh/glab drill-down is not possible for this repo.
+func repoRemoteURL(ctx context.Context, repo string) string {
+	listCmd := exec.CommandContext(ctx, "git", "-C", repo, "remote")
+	out, err := listCmd.Output()
+	if err != nil {
+		return ""
+	}
+	remotes := strings.Fields(strings.TrimSpace(string(out)))
+	if len(remotes) == 0 {
+		return ""
+	}
+	primary := remotes[0]
+	for _, r := range remotes {
+		if r == "origin" {
+			primary = r
+			break
+		}
+	}
+	urlCmd := exec.CommandContext(ctx, "git", "-C", repo, "remote", "get-url", primary)
+	urlOut, err := urlCmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(urlOut))
+}
+
 // gitDate formats t the way git --since/--until expect: "YYYY-MM-DD HH:MM:SS"
-// in the system local timezone. Git parses this against the repo's timezone,
+// in the time's own location. Git parses this against the repo's timezone,
 // which for local clones matches the machine.
 func gitDate(t time.Time) string {
 	return t.Format("2006-01-02 15:04:05")
@@ -163,10 +203,10 @@ func gitDate(t time.Time) string {
 
 // parseCommits decodes the output of fetchRepo into Commit values.
 //
-// Records are split on NUL, fields on unit separator. Malformed records are
-// skipped — git's own format is the contract, so a bad record means truncated
-// output rather than something we can recover.
-func parseCommits(out []byte, repo string) []Commit {
+// Records are split on NUL (-z), fields on the unit separator (\x1f).
+// Malformed records are skipped — git's own format is the contract, so a bad
+// record means truncated output rather than something we can recover.
+func parseCommits(out []byte, repo, remoteURL string) []Commit {
 	text := strings.TrimRight(string(out), "\x00")
 	if text == "" {
 		return nil
@@ -184,6 +224,7 @@ func parseCommits(out []byte, repo string) []Commit {
 		}
 		commits = append(commits, Commit{
 			Repo:        repo,
+			RemoteURL:   remoteURL,
 			Hash:        fields[0],
 			AuthorEmail: fields[1],
 			AuthorAt:    ts,

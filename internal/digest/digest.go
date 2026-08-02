@@ -6,14 +6,14 @@
 // the "default view = repo granularity" decision — finer detail is left to the
 // agent to fetch on demand via Read/Bash/gh, using the (name, local_path,
 // remote_url) handoff fields.
+//
+// Build is a pure aggregate: it takes commits already enriched with their
+// repo's remote URL by the source layer, and groups them. It performs no IO.
 package digest
 
 import (
-	"context"
-	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/WSQS/autre/internal/source"
@@ -27,7 +27,7 @@ type RepoActivity struct {
 	// LocalPath is the absolute path to the repository root on this machine.
 	// An agent uses this as the target for Read/Bash/git drill-down.
 	LocalPath string `json:"local_path"`
-	// RemoteURL is the first fetch URL of the repo's default remote, or empty
+	// RemoteURL is the primary fetch URL of the repo's default remote, or empty
 	// for purely local repos. An agent uses this as the target for gh/glab
 	// drill-down. Worktrees are deliberately not listed here — the agent can
 	// discover them via `git -C <local_path> worktree list`.
@@ -44,6 +44,8 @@ type RepoActivity struct {
 }
 
 // MaxSampleSubjects caps how many commit subjects are inlined per repo.
+// Five is enough to signal "what was being worked on" without bloating the
+// digest; the agent fetches more by drilling into the repo.
 const MaxSampleSubjects = 5
 
 // Report is the top-level digest shape emitted by `autre today` and friends.
@@ -65,12 +67,12 @@ type Report struct {
 	Repos []RepoActivity `json:"repos"`
 }
 
-// Build aggregates commits into a Report.
-//
-// perRepoErrs (errors from individual repos during fetch) are not surfaced in
-// the report body — they are returned to the caller for logging. The report
-// reflects what could be read; one broken repo should not fail the whole call.
-func Build(ctx context.Context, commits []source.Commit, since, until time.Time, perRepoErrs map[string]error) (*Report, error) {
+// Build aggregates commits into a Report. It is a pure function: given the
+// commits and the query window, it always produces the same report, with no
+// IO. The caller is responsible for fetching commits and for surfacing any
+// per-repo fetch errors (e.g. on stderr) — they are intentionally not part of
+// the report body, since one broken repo should not pollute the digest.
+func Build(commits []source.Commit, since, until, now time.Time) *Report {
 	byRepo := make(map[string][]source.Commit)
 	for _, c := range commits {
 		byRepo[c.Repo] = append(byRepo[c.Repo], c)
@@ -85,16 +87,13 @@ func Build(ctx context.Context, commits []source.Commit, since, until time.Time,
 		ra := RepoActivity{
 			Name:         filepath.Base(repoPath),
 			LocalPath:    repoPath,
+			RemoteURL:    repoCommits[0].RemoteURL, // denormalized on source layer
 			CommitCount:  len(repoCommits),
 			LastCommitAt: repoCommits[0].AuthorAt,
 		}
 		for i := 0; i < len(repoCommits) && i < MaxSampleSubjects; i++ {
 			ra.SampleSubjects = append(ra.SampleSubjects, repoCommits[i].Subject)
 		}
-		// remote_url is fetched once per repo here rather than in the source
-		// adapter because it is a property of "the repo as a handoff target"
-		// (a digest concern) rather than of the commit stream itself.
-		ra.RemoteURL = repoRemoteURL(ctx, repoPath)
 		repos = append(repos, ra)
 	}
 
@@ -103,7 +102,6 @@ func Build(ctx context.Context, commits []source.Commit, since, until time.Time,
 		return repos[i].LastCommitAt.After(repos[j].LastCommitAt)
 	})
 
-	now := time.Now()
 	complete := !until.IsZero() && now.After(until)
 
 	return &Report{
@@ -113,36 +111,5 @@ func Build(ctx context.Context, commits []source.Commit, since, until time.Time,
 		Complete: complete,
 		Source:   "git",
 		Repos:    repos,
-	}, nil
-}
-
-// repoRemoteURL returns the repo's primary fetch URL, or "" if it has none.
-//
-// "Primary" = the first URL from `git remote -v`, which is usually `origin`.
-// For purely local repos the result is empty, which signals to the agent that
-// gh/glab drill-down is not possible for this repo.
-func repoRemoteURL(ctx context.Context, repo string) string {
-	cmd := exec.CommandContext(ctx, "git", "-C", repo, "remote")
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
 	}
-	remotes := strings.Fields(strings.TrimSpace(string(out)))
-	if len(remotes) == 0 {
-		return ""
-	}
-	// Look up the fetch URL of the first remote. Prefer origin if present.
-	primary := remotes[0]
-	for _, r := range remotes {
-		if r == "origin" {
-			primary = r
-			break
-		}
-	}
-	urlCmd := exec.CommandContext(ctx, "git", "-C", repo, "remote", "get-url", primary)
-	urlOut, err := urlCmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(urlOut))
 }

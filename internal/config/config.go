@@ -40,8 +40,9 @@ func Load() (*Config, error) {
 	}
 	// Ensure the runtime directory exists. autre may not write anything into
 	// it yet, but creating it on first run honors the "config/data lives here"
-	// decision and gives later features a stable home.
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// decision and gives later features a stable home. 0o700 = owner-only; the
+	// perm is ignored on Windows but respected on unix, and is safe everywhere.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create %s: %w", dir, err)
 	}
 
@@ -87,16 +88,16 @@ func autreDir() (string, error) {
 func missingFileError(path string) error {
 	return fmt.Errorf(`config file not found at %s
 
-Create it with, for example:
+Create it, for example:
 
   mkdir -p ~/.autre
   cat > %s <<'EOF'
-  repos = [
-    "/absolute/path/to/repo-1",
-    "/absolute/path/to/repo-2",
-  ]
-  author_emails = ["you@example.com"]
-  EOF
+repos = [
+  "/absolute/path/to/repo-1",
+  "/absolute/path/to/repo-2",
+]
+author_emails = ["you@example.com"]
+EOF
 
 Both fields are required; autre has no defaults.`, path, path)
 }

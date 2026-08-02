@@ -1,0 +1,110 @@
+// Package config loads autre's configuration from ~/.autre/config.toml.
+//
+// config.toml is the single source of truth for user identity and the repos
+// autre should look at. There are no defaults and no implicit fallbacks to
+// git config or environment variables: if the file or a required field is
+// missing, Load returns a clear error.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Config is the decoded contents of ~/.autre/config.toml.
+type Config struct {
+	// Repos is the list of absolute paths to git repositories autre should
+	// inspect. Required. No scanning/discovery is performed — the user lists
+	// exactly the repos they want autre to see.
+	Repos []string `toml:"repos"`
+
+	// AuthorEmails is the set of email addresses treated as "the user" when
+	// filtering commits. Required. A commit whose author email matches any
+	// entry here is counted as the user's activity.
+	AuthorEmails []string `toml:"author_emails"`
+}
+
+// Load reads and validates the config file at ~/.autre/config.toml.
+//
+// It ensures the ~/.autre/ directory exists (creating it if missing) before
+// reading. A missing file, a missing required field, or an empty required
+// field all produce an error that tells the user exactly what to fix.
+func Load() (*Config, error) {
+	dir, err := autreDir()
+	if err != nil {
+		return nil, err
+	}
+	// Ensure the runtime directory exists. autre may not write anything into
+	// it yet, but creating it on first run honors the "config/data lives here"
+	// decision and gives later features a stable home.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create %s: %w", dir, err)
+	}
+
+	path := filepath.Join(dir, "config.toml")
+	cfg, err := loadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// loadFile reads, decodes, and validates a single config file path.
+func loadFile(path string) (*Config, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, missingFileError(path)
+	} else if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", path, err)
+	}
+
+	var cfg Config
+	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+
+	if len(cfg.Repos) == 0 {
+		return nil, missingFieldError(path, "repos")
+	}
+	if len(cfg.AuthorEmails) == 0 {
+		return nil, missingFieldError(path, "author_emails")
+	}
+	return &cfg, nil
+}
+
+// autreDir returns the absolute path to ~/.autre/.
+func autreDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	return filepath.Join(home, ".autre"), nil
+}
+
+func missingFileError(path string) error {
+	return fmt.Errorf(`config file not found at %s
+
+Create it with, for example:
+
+  mkdir -p ~/.autre
+  cat > %s <<'EOF'
+  repos = [
+    "/absolute/path/to/repo-1",
+    "/absolute/path/to/repo-2",
+  ]
+  author_emails = ["you@example.com"]
+  EOF
+
+Both fields are required; autre has no defaults.`, path, path)
+}
+
+func missingFieldError(path, field string) error {
+	return fmt.Errorf(`config %s is missing required field %q
+
+Add it to %s. Example:
+
+  %s = ["..."]`, path, field, path, field)
+}

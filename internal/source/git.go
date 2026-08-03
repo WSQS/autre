@@ -91,7 +91,7 @@ func FetchGitCommits(ctx context.Context, cfg config.GitConfig, since, until tim
 // literal NUL cannot travel through Windows CreateProcess argv; -z makes git
 // itself write the NUL into stdout, which is safe on every platform.
 func fetchRepo(ctx context.Context, repo string, since, until time.Time) ([]Commit, error) {
-	if err := ensureRepo(repo); err != nil {
+	if err := ensureRepo(ctx, repo); err != nil {
 		return nil, err
 	}
 
@@ -135,8 +135,8 @@ func fetchRepo(ctx context.Context, repo string, since, until time.Time) ([]Comm
 }
 
 // ensureRepo verifies that path is inside a git work tree.
-func ensureRepo(path string) error {
-	cmd := exec.Command("git", "rev-parse", "--is-inside-work-tree")
+func ensureRepo(ctx context.Context, path string) error {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-inside-work-tree")
 	cmd.Dir = path
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("not a git repository: %s", path)

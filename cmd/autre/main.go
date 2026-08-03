@@ -77,8 +77,8 @@ func versionString() string {
 }
 
 // runToday implements `autre today`: the digest of the user's git activity
-// for the current local day (00:00 → now, with `is_complete=false` until
-// midnight rolls over).
+// for the current local day (00:00 today → 00:00 tomorrow, with
+// `is_complete=false` until midnight rolls over).
 func runToday(args []string) error {
 	fs := flag.NewFlagSet("today", flag.ContinueOnError)
 	// --since / --until are reserved for future natural-language parsing; for

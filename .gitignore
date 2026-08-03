@@ -1,0 +1,37 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool
+*.out
+coverage.*
+
+# Dependency directories
+vendor/
+
+# Go workspace files
+go.work
+go.work.sum
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# autre runtime (local config + data, must not be committed)
+# Users will have their own ~/.autre/ outside the repo; this guards a local
+# .autre/ if anyone runs autre from the repo root during development.
+.autre/
+
+# Editor temp
+*.tmp

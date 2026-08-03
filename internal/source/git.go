@@ -60,12 +60,12 @@ type Commit struct {
 // Commits from other authors are dropped silently — they are cloned
 // third-party work, not the user's activity.
 func FetchGitCommits(ctx context.Context, cfg config.GitConfig, since, until time.Time) ([]Commit, map[string]error, error) {
-	allow := make(map[string]struct{}, len(cfg.AuthorEmails))
+	allowedEmailSet := make(map[string]struct{}, len(cfg.AuthorEmails))
 	for _, e := range cfg.AuthorEmails {
-		allow[e] = struct{}{}
+		allowedEmailSet[e] = struct{}{}
 	}
 
-	var all []Commit
+	var filteredCommits []Commit
 	perRepoErrs := make(map[string]error)
 
 	for _, repo := range cfg.Repos {
@@ -75,12 +75,12 @@ func FetchGitCommits(ctx context.Context, cfg config.GitConfig, since, until tim
 			continue
 		}
 		for _, c := range commits {
-			if _, ok := allow[c.AuthorEmail]; ok {
-				all = append(all, c)
+			if _, ok := allowedEmailSet[c.AuthorEmail]; ok {
+				filteredCommits = append(filteredCommits, c)
 			}
 		}
 	}
-	return all, perRepoErrs, nil
+	return filteredCommits, perRepoErrs, nil
 }
 
 // fetchRepo runs git log once for one repo and parses the result.

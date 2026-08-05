@@ -11,13 +11,33 @@ func TestResolveWindow_defaultToday(t *testing.T) {
 	// A fixed "now" so the test is deterministic regardless of when it runs.
 	now := time.Date(2026, 8, 2, 15, 30, 0, 0, time.UTC)
 
-	since, until, err := resolveWindow("", "", now)
+	since, until, err := resolveWindow("", "", now, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
 	wantSince := time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)
 	wantUntil := time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC)
+	if !since.Equal(wantSince) {
+		t.Errorf("since = %v, want %v", since, wantSince)
+	}
+	if !until.Equal(wantUntil) {
+		t.Errorf("until = %v, want %v", until, wantUntil)
+	}
+}
+
+// TestResolveWindow_defaultYesterday verifies dayOffset -1 yields
+// [00:00 yesterday, 00:00 today).
+func TestResolveWindow_defaultYesterday(t *testing.T) {
+	now := time.Date(2026, 8, 2, 15, 30, 0, 0, time.UTC)
+
+	since, until, err := resolveWindow("", "", now, -1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	wantSince := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	wantUntil := time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)
 	if !since.Equal(wantSince) {
 		t.Errorf("since = %v, want %v", since, wantSince)
 	}
@@ -36,6 +56,7 @@ func TestResolveWindow_explicitFlags(t *testing.T) {
 		"2026-07-01T00:00:00+08:00",
 		"2026-08-01T00:00:00+08:00",
 		now,
+		0,
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -56,6 +77,7 @@ func TestResolveWindow_untilBeforeSince(t *testing.T) {
 		"2026-08-05T00:00:00+00:00",
 		"2026-08-03T00:00:00+00:00", // before since
 		now,
+		0,
 	)
 	if err == nil {
 		t.Fatal("expected error for until <= since, got nil")
@@ -70,6 +92,7 @@ func TestResolveWindow_untilEqualsSince(t *testing.T) {
 		"2026-08-05T00:00:00+00:00",
 		"2026-08-05T00:00:00+00:00", // equal to since
 		now,
+		0,
 	)
 	if err == nil {
 		t.Fatal("expected error for until == since, got nil")
@@ -80,7 +103,7 @@ func TestResolveWindow_untilEqualsSince(t *testing.T) {
 // produces a clear error wrapping the flag name.
 func TestResolveWindow_badSinceFormat(t *testing.T) {
 	now := time.Date(2026, 8, 2, 15, 0, 0, 0, time.UTC)
-	_, _, err := resolveWindow("not-a-date", "", now)
+	_, _, err := resolveWindow("not-a-date", "", now, 0)
 	if err == nil {
 		t.Fatal("expected error for malformed --since, got nil")
 	}

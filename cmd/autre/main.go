@@ -1,6 +1,6 @@
 // autre is a CLI that lets any agent query what the user did today.
 //
-// Stage 1 ships a single command, `today`, backed by the local git source.
+// Stage 1 ships `today` and `yesterday`, backed by the local git source.
 // See README.md and the design map (issue #1) for scope and intent.
 package main
 
@@ -35,7 +35,9 @@ func run(args []string) error {
 
 	switch args[0] {
 	case "today":
-		return runToday(args[1:])
+		return runDigest(args[1:], "today", 0)
+	case "yesterday":
+		return runDigest(args[1:], "yesterday", -1)
 	case "-h", "--help", "help":
 		usage(os.Stdout)
 		return nil
@@ -76,10 +78,10 @@ func versionString() string {
 	return "(unknown)"
 }
 
-// runToday implements `autre today`: the digest of the user's git activity
-// for the current local day (00:00 today → 00:00 tomorrow).
-func runToday(args []string) error {
-	fs := flag.NewFlagSet("today", flag.ContinueOnError)
+// runDigest implements `autre today` / `autre yesterday`. dayOffset shifts the
+// default local calendar day (0 = today, -1 = yesterday).
+func runDigest(args []string, cmd string, dayOffset int) error {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	// --since / --until are reserved for future natural-language parsing; for
 	// stage 1 they accept RFC3339 only and default to "today's local window".
 	sinceFlag := fs.String("since", "", "window start (RFC3339); defaults to local 00:00 today")
@@ -94,7 +96,7 @@ func runToday(args []string) error {
 	}
 
 	now := time.Now()
-	since, until, err := resolveWindow(*sinceFlag, *untilFlag, now)
+	since, until, err := resolveWindow(*sinceFlag, *untilFlag, now, dayOffset)
 	if err != nil {
 		return err
 	}
@@ -118,8 +120,8 @@ func runToday(args []string) error {
 
 // resolveWindow turns the --since/--until flags into a [since, until) pair.
 //
-// Defaults: since = local 00:00 today, until = local 00:00 tomorrow.
-func resolveWindow(sinceStr, untilStr string, now time.Time) (time.Time, time.Time, error) {
+// Defaults: since = local 00:00 of (today + dayOffset), until = since + 1 day.
+func resolveWindow(sinceStr, untilStr string, now time.Time, dayOffset int) (time.Time, time.Time, error) {
 	loc := now.Location()
 
 	var since, until time.Time
@@ -130,7 +132,8 @@ func resolveWindow(sinceStr, untilStr string, now time.Time) (time.Time, time.Ti
 			return time.Time{}, time.Time{}, fmt.Errorf("--since: %w", err)
 		}
 	} else {
-		since = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+		since = today.AddDate(0, 0, dayOffset)
 	}
 
 	if untilStr != "" {
@@ -153,9 +156,11 @@ func usage(w *os.File) {
 
 Usage:
   autre today [--since RFC3339] [--until RFC3339]
+  autre yesterday [--since RFC3339] [--until RFC3339]
 
 Commands:
   today     emit a JSON digest of today's git activity (default: local 00:00 → 00:00 tomorrow)
+  yesterday emit a JSON digest of yesterday's git activity (local 00:00 → 00:00 today)
   version   print the autre version
   help      show this help
 

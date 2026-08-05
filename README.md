@@ -7,9 +7,9 @@ which a reflection agent perceives the user's recent activity without reducing
 them to a data report. It does not push, it does not run daemons; it answers
 when asked.
 
-> Stage 1 is in progress. Only the local git source and the `today` command
-> are implemented. See [the design map][map] and [implementation issue][impl]
-> for scope and roadmap.
+> Stage 1 is in progress. Only the local git source and the `today` /
+> `yesterday` commands are implemented. See [the design map][map] and
+> [implementation issue][impl] for scope and roadmap.
 
 [map]: https://github.com/WSQS/autre/issues/1
 [impl]: https://github.com/WSQS/autre/issues/9
@@ -57,10 +57,12 @@ exactly what to fix.
 
 ```bash
 autre today
+autre yesterday
 ```
 
 Emits a JSON digest of today's git activity to stdout. Default window is local
-`00:00 today` → `00:00 tomorrow`.
+`00:00 today` → `00:00 tomorrow`. `autre yesterday` uses the previous local
+calendar day (`00:00 yesterday` → `00:00 today`).
 
 ```bash
 autre today --since 2026-01-01T00:00:00+08:00 --until 2026-08-03T00:00:00+08:00
@@ -96,7 +98,7 @@ the agent discovers them via `git -C <local_path> worktree list`.
 
 ## Stage 1 scope
 
-**In:** local git source, `today` command, JSON output, TOML config.
+**In:** local git source, `today` / `yesterday` commands, JSON output, TOML config.
 
 **Out of scope (follow-up PRs):** gh / glab Events adapters, `--sessions` /
 `--raw` / `failures` / `focus` / `standup` commands, digest persistence,

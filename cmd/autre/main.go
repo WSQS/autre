@@ -1,13 +1,12 @@
 // autre is a CLI that lets any agent query what the user did today.
 //
-// Stage 1 ships a single command, `today`, backed by the local git source.
+// Stage 1 ships `today` and `yesterday`, backed by the local git source.
 // See README.md and the design map (issue #1) for scope and intent.
 package main
 
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -35,7 +34,9 @@ func run(args []string) error {
 
 	switch args[0] {
 	case "today":
-		return runToday(args[1:])
+		return runDigest(args[1:], "today", 0)
+	case "yesterday":
+		return runDigest(args[1:], "yesterday", -1)
 	case "-h", "--help", "help":
 		usage(os.Stdout)
 		return nil
@@ -76,16 +77,12 @@ func versionString() string {
 	return "(unknown)"
 }
 
-// runToday implements `autre today`: the digest of the user's git activity
-// for the current local day (00:00 today → 00:00 tomorrow).
-func runToday(args []string) error {
-	fs := flag.NewFlagSet("today", flag.ContinueOnError)
-	// --since / --until are reserved for future natural-language parsing; for
-	// stage 1 they accept RFC3339 only and default to "today's local window".
-	sinceFlag := fs.String("since", "", "window start (RFC3339); defaults to local 00:00 today")
-	untilFlag := fs.String("until", "", "window end (RFC3339, exclusive); defaults to local 00:00 tomorrow")
-	if err := fs.Parse(args); err != nil {
-		return err
+// runDigest implements `autre today` / `autre yesterday`. dayOffset selects the
+// local calendar day (0 = today, -1 = yesterday). These commands take no
+// flags — arbitrary windows are a follow-up.
+func runDigest(args []string, cmd string, dayOffset int) error {
+	if len(args) != 0 {
+		return fmt.Errorf("%s takes no arguments", cmd)
 	}
 
 	cfg, err := config.Load()
@@ -93,11 +90,7 @@ func runToday(args []string) error {
 		return err
 	}
 
-	now := time.Now()
-	since, until, err := resolveWindow(*sinceFlag, *untilFlag, now)
-	if err != nil {
-		return err
-	}
+	since, until := dayWindow(time.Now(), dayOffset)
 
 	ctx := context.Background()
 	commits, perRepoErrs, err := source.FetchGitCommits(ctx, cfg.Source.Git, since, until)
@@ -116,46 +109,26 @@ func runToday(args []string) error {
 	return enc.Encode(report)
 }
 
-// resolveWindow turns the --since/--until flags into a [since, until) pair.
-//
-// Defaults: since = local 00:00 today, until = local 00:00 tomorrow.
-func resolveWindow(sinceStr, untilStr string, now time.Time) (time.Time, time.Time, error) {
+// dayWindow returns [00:00, 00:00+1d) for the local calendar day
+// (today + dayOffset).
+func dayWindow(now time.Time, dayOffset int) (since, until time.Time) {
 	loc := now.Location()
-
-	var since, until time.Time
-	var err error
-	if sinceStr != "" {
-		since, err = time.ParseInLocation(time.RFC3339, sinceStr, loc)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--since: %w", err)
-		}
-	} else {
-		since = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-	}
-
-	if untilStr != "" {
-		until, err = time.ParseInLocation(time.RFC3339, untilStr, loc)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--until: %w", err)
-		}
-	} else {
-		until = since.AddDate(0, 0, 1) // 00:00 tomorrow
-	}
-
-	if !until.After(since) {
-		return time.Time{}, time.Time{}, fmt.Errorf("--until %s is not after --since %s", until, since)
-	}
-	return since, until, nil
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	since = today.AddDate(0, 0, dayOffset)
+	until = since.AddDate(0, 0, 1)
+	return since, until
 }
 
 func usage(w *os.File) {
 	fmt.Fprint(w, `autre — let any agent query what you did today.
 
 Usage:
-  autre today [--since RFC3339] [--until RFC3339]
+  autre today
+  autre yesterday
 
 Commands:
-  today     emit a JSON digest of today's git activity (default: local 00:00 → 00:00 tomorrow)
+  today     emit a JSON digest of today's git activity (local 00:00 → 00:00 tomorrow)
+  yesterday emit a JSON digest of yesterday's git activity (local 00:00 → 00:00 today)
   version   print the autre version
   help      show this help
 
@@ -170,6 +143,6 @@ Config:
 Stage 1 scope:
   - local git source only (gh/glab events come later)
   - JSON output to stdout; --human output is a follow-up
-  - RFC3339 time windows only; natural-language "--since 2pm" is a follow-up
+  - calendar-day commands only; arbitrary --since/--until windows are a follow-up
 `)
 }

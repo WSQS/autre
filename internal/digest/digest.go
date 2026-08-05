@@ -57,9 +57,6 @@ type Report struct {
 	// exclusive.
 	Since string `json:"since"`
 	Until string `json:"until"`
-	// Complete is false while the window has not ended (e.g. "today" before
-	// midnight). Once Until is in the past, Complete is true.
-	Complete bool `json:"is_complete"`
 	// Source is a short tag identifying the source(s) that fed this report.
 	Source string `json:"source"`
 	// Repos lists repos with activity in the window, sorted by most recent
@@ -72,7 +69,7 @@ type Report struct {
 // IO. The caller is responsible for fetching commits and for surfacing any
 // per-repo fetch errors (e.g. on stderr) — they are intentionally not part of
 // the report body, since one broken repo should not pollute the digest.
-func Build(commits []source.Commit, since, until, now time.Time) *Report {
+func Build(commits []source.Commit, since, until time.Time) *Report {
 	byRepo := make(map[string][]source.Commit)
 	for _, c := range commits {
 		byRepo[c.Repo] = append(byRepo[c.Repo], c)
@@ -102,14 +99,11 @@ func Build(commits []source.Commit, since, until, now time.Time) *Report {
 		return repos[i].LastCommitAt.After(repos[j].LastCommitAt)
 	})
 
-	complete := !until.IsZero() && now.After(until)
-
 	return &Report{
-		Date:     since.Format("2006-01-02"),
-		Since:    since.Format(time.RFC3339),
-		Until:    until.Format(time.RFC3339),
-		Complete: complete,
-		Source:   "git",
-		Repos:    repos,
+		Date:   since.Format("2006-01-02"),
+		Since:  since.Format(time.RFC3339),
+		Until:  until.Format(time.RFC3339),
+		Source: "git",
+		Repos:  repos,
 	}
 }

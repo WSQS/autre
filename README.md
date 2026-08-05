@@ -60,8 +60,7 @@ autre today
 ```
 
 Emits a JSON digest of today's git activity to stdout. Default window is local
-`00:00 today` → `00:00 tomorrow`; `is_complete` is `false` until the day rolls
-over.
+`00:00 today` → `00:00 tomorrow`.
 
 ```bash
 autre today --since 2026-01-01T00:00:00+08:00 --until 2026-08-03T00:00:00+08:00
@@ -77,7 +76,6 @@ Example output (truncated):
   "date": "2026-08-02",
   "since": "2026-08-02T00:00:00+08:00",
   "until": "2026-08-03T00:00:00+08:00",
-  "is_complete": false,
   "source": "git",
   "repos": [
     {

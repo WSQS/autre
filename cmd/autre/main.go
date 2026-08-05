@@ -77,8 +77,7 @@ func versionString() string {
 }
 
 // runToday implements `autre today`: the digest of the user's git activity
-// for the current local day (00:00 today → 00:00 tomorrow, with
-// `is_complete=false` until midnight rolls over).
+// for the current local day (00:00 today → 00:00 tomorrow).
 func runToday(args []string) error {
 	fs := flag.NewFlagSet("today", flag.ContinueOnError)
 	// --since / --until are reserved for future natural-language parsing; for
@@ -110,7 +109,7 @@ func runToday(args []string) error {
 		fmt.Fprintln(os.Stderr, "autre: warning: skipping repo:", repo, ":", e)
 	}
 
-	report := digest.Build(commits, since, until, now)
+	report := digest.Build(commits, since, until)
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -119,8 +118,7 @@ func runToday(args []string) error {
 
 // resolveWindow turns the --since/--until flags into a [since, until) pair.
 //
-// Defaults: since = local 00:00 today, until = local 00:00 tomorrow. This
-// makes `autre today` cover the in-progress day with is_complete=false.
+// Defaults: since = local 00:00 today, until = local 00:00 tomorrow.
 func resolveWindow(sinceStr, untilStr string, now time.Time) (time.Time, time.Time, error) {
 	loc := now.Location()
 

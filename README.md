@@ -62,14 +62,8 @@ autre yesterday
 
 Emits a JSON digest of today's git activity to stdout. Default window is local
 `00:00 today` → `00:00 tomorrow`. `autre yesterday` uses the previous local
-calendar day (`00:00 yesterday` → `00:00 today`).
-
-```bash
-autre today --since 2026-01-01T00:00:00+08:00 --until 2026-08-03T00:00:00+08:00
-```
-
-RFC3339 time windows are accepted. Natural-language parsing (`--since "2pm"`)
-is a follow-up.
+calendar day (`00:00 yesterday` → `00:00 today`). These commands take no
+`--since` / `--until`; arbitrary windows are a follow-up.
 
 Example output (truncated):
 
@@ -102,7 +96,8 @@ the agent discovers them via `git -C <local_path> worktree list`.
 
 **Out of scope (follow-up PRs):** gh / glab Events adapters, `--sessions` /
 `--raw` / `failures` / `focus` / `standup` commands, digest persistence,
-natural-language time, `--human` output, repo auto-discovery, mock test data.
+arbitrary `--since` / `--until` windows, natural-language time, `--human`
+output, repo auto-discovery, mock test data.
 
 ## Design
 

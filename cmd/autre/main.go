@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -78,16 +77,12 @@ func versionString() string {
 	return "(unknown)"
 }
 
-// runDigest implements `autre today` / `autre yesterday`. dayOffset shifts the
-// default local calendar day (0 = today, -1 = yesterday).
+// runDigest implements `autre today` / `autre yesterday`. dayOffset selects the
+// local calendar day (0 = today, -1 = yesterday). These commands take no
+// flags — arbitrary windows are a follow-up.
 func runDigest(args []string, cmd string, dayOffset int) error {
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	// --since / --until are reserved for future natural-language parsing; for
-	// stage 1 they accept RFC3339 only and default to "today's local window".
-	sinceFlag := fs.String("since", "", "window start (RFC3339); defaults to local 00:00 today")
-	untilFlag := fs.String("until", "", "window end (RFC3339, exclusive); defaults to local 00:00 tomorrow")
-	if err := fs.Parse(args); err != nil {
-		return err
+	if len(args) != 0 {
+		return fmt.Errorf("%s takes no arguments", cmd)
 	}
 
 	cfg, err := config.Load()
@@ -95,11 +90,7 @@ func runDigest(args []string, cmd string, dayOffset int) error {
 		return err
 	}
 
-	now := time.Now()
-	since, until, err := resolveWindow(*sinceFlag, *untilFlag, now, dayOffset)
-	if err != nil {
-		return err
-	}
+	since, until := dayWindow(time.Now(), dayOffset)
 
 	ctx := context.Background()
 	commits, perRepoErrs, err := source.FetchGitCommits(ctx, cfg.Source.Git, since, until)
@@ -118,48 +109,25 @@ func runDigest(args []string, cmd string, dayOffset int) error {
 	return enc.Encode(report)
 }
 
-// resolveWindow turns the --since/--until flags into a [since, until) pair.
-//
-// Defaults: since = local 00:00 of (today + dayOffset), until = since + 1 day.
-func resolveWindow(sinceStr, untilStr string, now time.Time, dayOffset int) (time.Time, time.Time, error) {
+// dayWindow returns [00:00, 00:00+1d) for the local calendar day
+// (today + dayOffset).
+func dayWindow(now time.Time, dayOffset int) (since, until time.Time) {
 	loc := now.Location()
-
-	var since, until time.Time
-	var err error
-	if sinceStr != "" {
-		since, err = time.ParseInLocation(time.RFC3339, sinceStr, loc)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--since: %w", err)
-		}
-	} else {
-		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-		since = today.AddDate(0, 0, dayOffset)
-	}
-
-	if untilStr != "" {
-		until, err = time.ParseInLocation(time.RFC3339, untilStr, loc)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--until: %w", err)
-		}
-	} else {
-		until = since.AddDate(0, 0, 1) // 00:00 tomorrow
-	}
-
-	if !until.After(since) {
-		return time.Time{}, time.Time{}, fmt.Errorf("--until %s is not after --since %s", until, since)
-	}
-	return since, until, nil
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	since = today.AddDate(0, 0, dayOffset)
+	until = since.AddDate(0, 0, 1)
+	return since, until
 }
 
 func usage(w *os.File) {
 	fmt.Fprint(w, `autre — let any agent query what you did today.
 
 Usage:
-  autre today [--since RFC3339] [--until RFC3339]
-  autre yesterday [--since RFC3339] [--until RFC3339]
+  autre today
+  autre yesterday
 
 Commands:
-  today     emit a JSON digest of today's git activity (default: local 00:00 → 00:00 tomorrow)
+  today     emit a JSON digest of today's git activity (local 00:00 → 00:00 tomorrow)
   yesterday emit a JSON digest of yesterday's git activity (local 00:00 → 00:00 today)
   version   print the autre version
   help      show this help
@@ -175,6 +143,6 @@ Config:
 Stage 1 scope:
   - local git source only (gh/glab events come later)
   - JSON output to stdout; --human output is a follow-up
-  - RFC3339 time windows only; natural-language "--since 2pm" is a follow-up
+  - calendar-day commands only; arbitrary --since/--until windows are a follow-up
 `)
 }

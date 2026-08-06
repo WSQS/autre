@@ -14,8 +14,8 @@ import (
 )
 
 // TestParseCommits_basic verifies the happy path: well-formed git log -z output
-// decodes into Commit values with every field populated, including the
-// denormalized repo path and remote URL.
+// decodes into Commit values with hash/email/time/subject and the denormalized
+// repo path.
 func TestParseCommits_basic(t *testing.T) {
 	// Two records, NUL-separated, fields US-separated within each record.
 	// Build the bytes manually to keep the field separator explicit.
@@ -24,12 +24,11 @@ func TestParseCommits_basic(t *testing.T) {
 			"def456\x1fyou@example.com\x1f2026-08-02T10:00:00+08:00\x1ffix: null byte bug",
 	)
 
-	got := parseCommits(out, "/repo", "https://example.com/repo.git")
+	got := parseCommits(out, "/repo")
 
 	want := []Commit{
 		{
 			Repo:        "/repo",
-			RemoteURL:   "https://example.com/repo.git",
 			Hash:        "abc123",
 			AuthorEmail: "you@example.com",
 			AuthorAt:    mustParseTime(t, "2026-08-02T14:33:33+08:00"),
@@ -37,7 +36,6 @@ func TestParseCommits_basic(t *testing.T) {
 		},
 		{
 			Repo:        "/repo",
-			RemoteURL:   "https://example.com/repo.git",
 			Hash:        "def456",
 			AuthorEmail: "you@example.com",
 			AuthorAt:    mustParseTime(t, "2026-08-02T10:00:00+08:00"),
@@ -53,7 +51,7 @@ func TestParseCommits_basic(t *testing.T) {
 // returns nil rather than a []Commit with a single empty entry.
 func TestParseCommits_emptyInput(t *testing.T) {
 	for _, in := range []string{"", "\x00", "\x00\x00"} {
-		if got := parseCommits([]byte(in), "/repo", ""); got != nil {
+		if got := parseCommits([]byte(in), "/repo"); got != nil {
 			t.Errorf("parseCommits(%q) = %v, want nil", in, got)
 		}
 	}
@@ -71,7 +69,7 @@ func TestParseCommits_malformedRecordSkipped(t *testing.T) {
 			"def456\x1fyou@example.com\x1f2026-08-02T10:00:00+08:00\x1falso good",
 	)
 
-	got := parseCommits(out, "/repo", "")
+	got := parseCommits(out, "/repo")
 	if len(got) != 2 {
 		t.Fatalf("got %d commits, want 2 (malformed record should be dropped)", len(got))
 	}
@@ -88,7 +86,7 @@ func TestParseCommits_badTimestampSkipped(t *testing.T) {
 		"abc123\x1fyou@example.com\x1fNOT-A-DATE\x1fbad ts" + "\x00" +
 			"def456\x1fyou@example.com\x1f2026-08-02T10:00:00+08:00\x1fgood",
 	)
-	got := parseCommits(out, "/repo", "")
+	got := parseCommits(out, "/repo")
 	if len(got) != 1 || got[0].Hash != "def456" {
 		t.Fatalf("got %+v, want only the good commit", got)
 	}

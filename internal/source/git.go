@@ -128,13 +128,14 @@ func fetchRepo(ctx context.Context, repo string, since, until time.Time) ([]Comm
 		return nil, fmt.Errorf("git log in %s: %w", repo, err)
 	}
 
-	commits := parseCommits(out, repo)
-	// Empty windows never appear in the digest — skip remote lookup.
+	commits := parseCommits(out)
+	// Empty windows never appear in the digest — skip repo-level enrichment.
 	if len(commits) == 0 {
 		return nil, nil
 	}
 	remoteURL := repoRemoteURL(ctx, repo)
 	for i := range commits {
+		commits[i].Repo = repo
 		commits[i].RemoteURL = remoteURL
 	}
 	return commits, nil
@@ -192,7 +193,8 @@ func gitDate(t time.Time) string {
 // Records are split on NUL (-z), fields on the unit separator (\x1f).
 // Malformed records are skipped — git's own format is the contract, so a bad
 // record means truncated output rather than something we can recover.
-func parseCommits(out []byte, repo string) []Commit {
+// Repo and RemoteURL are left unset; fetchRepo attaches them after decode.
+func parseCommits(out []byte) []Commit {
 	text := strings.TrimRight(string(out), "\x00")
 	if text == "" {
 		return nil
@@ -209,7 +211,6 @@ func parseCommits(out []byte, repo string) []Commit {
 			continue
 		}
 		commits = append(commits, Commit{
-			Repo:        repo,
 			Hash:        fields[0],
 			AuthorEmail: fields[1],
 			AuthorAt:    ts,

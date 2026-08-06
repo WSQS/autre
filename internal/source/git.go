@@ -128,10 +128,16 @@ func fetchRepo(ctx context.Context, repo string, since, until time.Time) ([]Comm
 		return nil, fmt.Errorf("git log in %s: %w", repo, err)
 	}
 
-	// remoteURL is a property of the repo, not of the commit stream — fetch
-	// it once here and denormalize onto every parsed commit.
+	commits := parseCommits(out, repo, "")
+	// Empty windows never appear in the digest — skip remote lookup.
+	if len(commits) == 0 {
+		return nil, nil
+	}
 	remoteURL := repoRemoteURL(ctx, repo)
-	return parseCommits(out, repo, remoteURL), nil
+	for i := range commits {
+		commits[i].RemoteURL = remoteURL
+	}
+	return commits, nil
 }
 
 // ensureRepo verifies that path is inside a git work tree.

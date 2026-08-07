@@ -123,6 +123,37 @@ func TestFetchGitCommits_authorFilter(t *testing.T) {
 	}
 }
 
+// TestFetchGitCommits_attachesRemoteURL verifies that fetchRepo stamps RemoteURL
+// on commits when the repo has a remote and at least one commit in the window.
+// Without this, dropping the repoRemoteURL loop would still leave author-filter
+// tests green while emptying remote_url in autre today digests.
+func TestFetchGitCommits_attachesRemoteURL(t *testing.T) {
+	repo := setupTempRepo(t)
+	const remoteURL = "https://example.com/owner/repo.git"
+	mustRun(t, "git", "-C", repo, "remote", "add", "origin", remoteURL)
+
+	now := time.Now()
+	writeCommit(t, repo, "you@example.com", "feat: with remote")
+
+	cfg := config.GitConfig{
+		Repos:        []string{repo},
+		AuthorEmails: []string{"you@example.com"},
+	}
+	since := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	until := since.AddDate(0, 0, 1)
+
+	got, _, err := FetchGitCommits(context.Background(), cfg, since, until)
+	if err != nil {
+		t.Fatalf("FetchGitCommits: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d commits, want 1", len(got))
+	}
+	if got[0].RemoteURL != remoteURL {
+		t.Errorf("RemoteURL = %q, want %q (fetchRepo must attach it)", got[0].RemoteURL, remoteURL)
+	}
+}
+
 // setupTempRepo creates a fresh git repo in a temp dir and returns its path.
 // It is configured with a benign identity so commits can be authored with
 // arbitrary emails via writeCommit.

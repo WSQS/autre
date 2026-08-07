@@ -2,10 +2,12 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +183,185 @@ func TestFetchGitCommits_attachesRemoteURL(t *testing.T) {
 	}
 	if got[0].RemoteURL != remoteURL {
 		t.Errorf("RemoteURL = %q, want %q (fetchRepo must attach it)", got[0].RemoteURL, remoteURL)
+	}
+}
+
+// TestFetchRepo_emptyWindowSkipsRemoteLookup locks the empty-window short-circuit:
+// when parseCommits returns nothing, fetchRepo must not call repoRemoteURL.
+// Dropping only that guard would still leave the RemoteURL happy path green.
+func TestFetchRepo_emptyWindowSkipsRemoteLookup(t *testing.T) {
+	repo := setupTempRepo(t)
+	countRemote := installGitRemoteProbe(t)
+
+	// Far-past window: setupTempRepo's init commit is "now", so this is empty.
+	since := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)
+
+	got, err := fetchRepo(context.Background(), repo, since, until)
+	if err != nil {
+		t.Fatalf("fetchRepo: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("got %d commits, want nil for empty window", len(got))
+	}
+	if n := countRemote(); n != 0 {
+		t.Errorf("empty window triggered %d git-remote invocation(s); fetchRepo must skip repoRemoteURL", n)
+	}
+
+	// Control: a non-empty window must look up the remote (proves the probe works).
+	now := time.Now()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	got, err = fetchRepo(context.Background(), repo, day, day.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatalf("fetchRepo control: %v", err)
+	}
+	if len(got) == 0 {
+		t.Fatal("control window returned no commits; cannot validate remote probe")
+	}
+	if n := countRemote(); n == 0 {
+		t.Fatal("control window did not invoke git remote; probe is broken")
+	}
+}
+
+// TestFetchRepo_noRemoteLeavesRemoteURLEmpty verifies purely local repos leave
+// RemoteURL empty when the window is non-empty. The happy-path remote test
+// always adds origin, so this edge was uncovered.
+func TestFetchRepo_noRemoteLeavesRemoteURLEmpty(t *testing.T) {
+	repo := setupTempRepo(t)
+
+	now := time.Now()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+
+	got, err := fetchRepo(context.Background(), repo, day, day.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatalf("fetchRepo: %v", err)
+	}
+	if len(got) == 0 {
+		t.Fatal("got no commits, want at least the init commit")
+	}
+	for i, c := range got {
+		if c.RemoteURL != "" {
+			t.Errorf("commit[%d].RemoteURL = %q, want \"\" for repo with no remotes", i, c.RemoteURL)
+		}
+	}
+}
+
+// TestRepoRemoteURL_noRemote verifies repoRemoteURL returns "" when the repo
+// has no remotes configured.
+func TestRepoRemoteURL_noRemote(t *testing.T) {
+	repo := setupTempRepo(t)
+	if got := repoRemoteURL(context.Background(), repo); got != "" {
+		t.Errorf("repoRemoteURL = %q, want \"\"", got)
+	}
+}
+
+// TestRepoRemoteURL_prefersOrigin verifies that when multiple remotes exist,
+// origin wins even if it was not listed first.
+func TestRepoRemoteURL_prefersOrigin(t *testing.T) {
+	repo := setupTempRepo(t)
+	const otherURL = "https://example.com/aaa.git"
+	const originURL = "https://example.com/origin.git"
+	// "aaa" sorts before "origin" in `git remote` output, so without the
+	// origin preference the other URL would win.
+	mustRun(t, "git", "-C", repo, "remote", "add", "aaa", otherURL)
+	mustRun(t, "git", "-C", repo, "remote", "add", "origin", originURL)
+
+	if got := repoRemoteURL(context.Background(), repo); got != originURL {
+		t.Errorf("repoRemoteURL = %q, want origin %q", got, originURL)
+	}
+}
+
+// TestRepoRemoteURL_firstRemoteWhenNoOrigin verifies the fallback when origin
+// is absent: the first name from `git remote` is used.
+func TestRepoRemoteURL_firstRemoteWhenNoOrigin(t *testing.T) {
+	repo := setupTempRepo(t)
+	const firstURL = "https://example.com/aaa.git"
+	const otherURL = "https://example.com/zzz.git"
+	// Names chosen so `git remote` lists aaa before zzz (lexicographic).
+	mustRun(t, "git", "-C", repo, "remote", "add", "zzz", otherURL)
+	mustRun(t, "git", "-C", repo, "remote", "add", "aaa", firstURL)
+
+	if got := repoRemoteURL(context.Background(), repo); got != firstURL {
+		t.Errorf("repoRemoteURL = %q, want first remote %q", got, firstURL)
+	}
+}
+
+// installGitRemoteProbe puts a git shim first on PATH that logs each invocation
+// whose argv contains "remote", then delegates to the real git. Returns a
+// function that reports how many such invocations have been recorded so far.
+func installGitRemoteProbe(t *testing.T) func() int {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("git not on PATH: %v", err)
+	}
+	realGit, err = filepath.Abs(realGit)
+	if err != nil {
+		t.Fatalf("abs git path: %v", err)
+	}
+
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "remote-calls.log")
+	shimSrc := filepath.Join(dir, "main.go")
+	shimSrcContent := fmt.Sprintf(`package main
+
+import (
+	"os"
+	"os/exec"
+)
+
+func main() {
+	for _, a := range os.Args[1:] {
+		if a == "remote" {
+			f, err := os.OpenFile(%q, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err == nil {
+				_, _ = f.WriteString("remote\n")
+				_ = f.Close()
+			}
+			break
+		}
+	}
+	cmd := exec.Command(%q, os.Args[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			os.Exit(ee.ExitCode())
+		}
+		os.Exit(1)
+	}
+}
+`, probe, realGit)
+	if err := os.WriteFile(shimSrc, []byte(shimSrcContent), 0o644); err != nil {
+		t.Fatalf("write git shim source: %v", err)
+	}
+
+	shimBin := filepath.Join(dir, "git")
+	if runtime.GOOS == "windows" {
+		shimBin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", shimBin, shimSrc).CombinedOutput(); err != nil {
+		t.Fatalf("build git shim: %v\n%s", err, out)
+	}
+
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	return func() int {
+		b, err := os.ReadFile(probe)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return 0
+			}
+			t.Fatalf("read remote probe: %v", err)
+		}
+		n := 0
+		for _, line := range strings.Split(string(b), "\n") {
+			if line == "remote" {
+				n++
+			}
+		}
+		return n
 	}
 }
 

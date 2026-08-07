@@ -123,6 +123,36 @@ func TestFetchGitCommits_authorFilter(t *testing.T) {
 	}
 }
 
+// TestFetchGitCommits_attachesRepo verifies that fetchRepo stamps Repo on
+// returned commits to the config path when the window is non-empty.
+// Without this, dropping commits[i].Repo = repo would still leave author-filter
+// tests green while emptying local_path in autre today digests (digest groups
+// on c.Repo).
+func TestFetchGitCommits_attachesRepo(t *testing.T) {
+	repo := setupTempRepo(t)
+
+	now := time.Now()
+	writeCommit(t, repo, "you@example.com", "feat: stamp repo")
+
+	cfg := config.GitConfig{
+		Repos:        []string{repo},
+		AuthorEmails: []string{"you@example.com"},
+	}
+	since := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	until := since.AddDate(0, 0, 1)
+
+	got, _, err := FetchGitCommits(context.Background(), cfg, since, until)
+	if err != nil {
+		t.Fatalf("FetchGitCommits: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d commits, want 1", len(got))
+	}
+	if got[0].Repo != repo {
+		t.Errorf("Repo = %q, want %q (fetchRepo must attach it)", got[0].Repo, repo)
+	}
+}
+
 // TestFetchGitCommits_attachesRemoteURL verifies that fetchRepo stamps RemoteURL
 // on commits when the repo has a remote and at least one commit in the window.
 // Without this, dropping the repoRemoteURL loop would still leave author-filter
